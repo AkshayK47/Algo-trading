@@ -1,6 +1,6 @@
 /**
- * API Service - Connects React UI to Python FastAPI Backend
- * Replaces mock data with real API calls
+ * API Service - Connects React UI to Node/Express Backend
+ * Replaces mock data with live API calls and persistent server storage
  */
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
@@ -25,7 +25,16 @@ async function apiFetch<T>(
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({ message: 'Unknown error' }));
-      throw new Error(error.message || `HTTP ${response.status}`);
+      throw new Error(error.detail || error.message || `HTTP ${response.status}`);
+    }
+
+    if (response.status === 204) {
+      return undefined as T;
+    }
+
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return undefined as T;
     }
 
     return response.json();
@@ -38,7 +47,13 @@ async function apiFetch<T>(
 /**
  * Health check
  */
-export async function checkHealth(): Promise<{ status: string; timestamp: string; version: string }> {
+export async function checkHealth(): Promise<{
+  status: string;
+  timestamp: string;
+  version: string;
+  storage_file?: string;
+  records_count?: number;
+}> {
   return apiFetch('/health');
 }
 
@@ -86,6 +101,15 @@ export async function deleteSuggestion(id: number): Promise<void> {
 }
 
 /**
+ * Delete all suggestions (reset store)
+ */
+export async function clearSuggestions(): Promise<void> {
+  return apiFetch('/suggestions', {
+    method: 'DELETE',
+  });
+}
+
+/**
  * Fetch suggestions for a specific ticker
  */
 export async function fetchSuggestionsByTicker(ticker: string): Promise<any[]> {
@@ -109,6 +133,7 @@ export async function getPortfolioPerformance(): Promise<{
     avg_risk_reward_ratio: number;
     positions_above_stop: number;
     avg_stop_buffer_pct: number;
+    live_quotes_count?: number;
   };
 }> {
   return apiFetch('/portfolio/performance');
@@ -150,26 +175,27 @@ export async function runStockScan(params: {
   });
 }
 
+export interface ApiBaselineEntry {
+  name: string;
+  ticker?: string;
+  current_price: number;
+  day_change_pct: number;
+  return_1m_pct: number;
+  return_3m_pct?: number;
+  ema_50?: number;
+  ema_200: number;
+  regime?: string;
+  is_bullish: boolean;
+  is_live?: boolean;
+  source?: string;
+}
+
 /**
- * Fetch market baselines (Nifty 50, Nifty Next 50)
+ * Fetch market baselines (Nifty 50, Nifty Bank)
  */
 export async function fetchMarketBaselines(): Promise<{
-  NIFTY_50: {
-    name: string;
-    current_price: number;
-    day_change_pct: number;
-    return_1m_pct: number;
-    ema_200: number;
-    is_bullish: boolean;
-  };
-  NIFTY_NEXT_50: {
-    name: string;
-    current_price: number;
-    day_change_pct: number;
-    return_1m_pct: number;
-    ema_200: number;
-    is_bullish: boolean;
-  };
+  NIFTY_50: ApiBaselineEntry;
+  NIFTY_BANK: ApiBaselineEntry;
 }> {
   return apiFetch('/market/baselines');
 }
@@ -177,7 +203,7 @@ export async function fetchMarketBaselines(): Promise<{
 /**
  * Seed database with sample data
  */
-export async function seedDatabase(): Promise<{ message: string }> {
+export async function seedDatabase(): Promise<{ message: string; count?: number; suggestions?: any[] }> {
   return apiFetch('/database/seed', {
     method: 'POST',
   });
@@ -219,6 +245,7 @@ export default {
   fetchSuggestion,
   createSuggestion,
   deleteSuggestion,
+  clearSuggestions,
   fetchSuggestionsByTicker,
   getPortfolioPerformance,
   scanSingleStock,

@@ -62,7 +62,12 @@ export const MarketAnalyticsTab: React.FC<MarketAnalyticsTabProps> = ({
 
   const selectedStock = signals.find((s) => s.id === selectedStockId) || signals[0];
   const n50 = baselines.NIFTY_50;
-  const nn50 = baselines.NIFTY_NEXT_50;
+  const secondaryBaseline = baselines.NIFTY_BANK || baselines.NIFTY_NEXT_50;
+
+  const formatSignedPct = (val?: number) => {
+    const num = typeof val === 'number' && Number.isFinite(val) ? val : 0;
+    return `${num >= 0 ? '+' : ''}${num.toFixed(2)}%`;
+  };
 
   const handleQuickScan = async (tickerToScan?: string) => {
     const sym = (tickerToScan || customTickerInput).trim().toUpperCase();
@@ -81,10 +86,17 @@ export const MarketAnalyticsTab: React.FC<MarketAnalyticsTabProps> = ({
         if (liveRes.ok) {
           const liveQuote = await liveRes.json();
           if (liveQuote && liveQuote.isLive && liveQuote.ltp > 0) {
+            const entry = Math.round((liveQuote.ltp - 0.4 * result.signal.atr14) * 100) / 100;
+            const stopLoss = Math.round(Math.max(entry * 0.935, entry - 1.8 * result.signal.atr14) * 100) / 100;
+            const riskPct = entry > 0 ? Math.round(((entry - stopLoss) / entry) * 1000) / 10 : result.signal.riskPct;
+            const rr = Math.round((result.signal.expectedReturnPct / (Math.abs(riskPct || 0) || 1)) * 10) / 10;
+
             result.signal.closePrice = liveQuote.ltp;
-            result.signal.comfortableEntryPrice = Math.round((liveQuote.ltp - 0.4 * result.signal.atr14) * 100) / 100;
-            result.signal.targetPrice = Math.round(result.signal.comfortableEntryPrice * (1 + result.signal.expectedReturnPct / 100) * 100) / 100;
-            result.signal.stopLoss = Math.round(Math.max(result.signal.comfortableEntryPrice * 0.935, result.signal.comfortableEntryPrice - 1.8 * result.signal.atr14) * 100) / 100;
+            result.signal.comfortableEntryPrice = entry;
+            result.signal.targetPrice = Math.round(entry * (1 + result.signal.expectedReturnPct / 100) * 100) / 100;
+            result.signal.stopLoss = stopLoss;
+            result.signal.riskPct = riskPct;
+            result.signal.riskRewardRatio = rr;
             livePriceInfo = ` [Live NSE LTP: ₹${liveQuote.ltp.toFixed(2)}]`;
           }
         }
@@ -172,9 +184,13 @@ export const MarketAnalyticsTab: React.FC<MarketAnalyticsTabProps> = ({
             </h2>
             <p className="text-xs text-zinc-400">Institutional benchmark trend alignment and volatility regimes</p>
           </div>
-          <span className="text-xs font-semibold px-2.5 py-1 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 rounded-full flex items-center space-x-1">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span>Regime: Favorable Expansion</span>
+          <span className={`text-xs font-semibold px-2.5 py-1 rounded-full flex items-center space-x-1 border ${
+            n50?.isBullish
+              ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+              : 'bg-amber-500/10 text-amber-400 border-amber-500/20'
+          }`}>
+            <span className={`w-2 h-2 rounded-full animate-pulse ${n50?.isBullish ? 'bg-emerald-400' : 'bg-amber-400'}`}></span>
+            <span>Regime: {n50?.regime || 'Favorable Expansion'}</span>
           </span>
         </div>
 
@@ -183,33 +199,49 @@ export const MarketAnalyticsTab: React.FC<MarketAnalyticsTabProps> = ({
           <div className="bg-[#111113] border border-[#1E1E24] rounded-lg p-4">
             <div className="flex justify-between items-start">
               <div>
-                <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">Nifty 50 (Large-Cap)</span>
+                <div className="flex items-center space-x-1.5">
+                  <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">Nifty 50 (Large-Cap)</span>
+                  {n50?.isLive && (
+                    <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">LIVE</span>
+                  )}
+                </div>
                 <div className="text-2xl font-bold text-white mt-1">₹{n50?.currentPrice.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
               </div>
-              <span className="text-xs font-bold px-2 py-1 bg-emerald-500/10 text-emerald-400 rounded">
-                +{n50?.dayChangePct}%
+              <span className={`text-xs font-bold px-2 py-1 rounded ${
+                (n50?.dayChangePct ?? 0) >= 0 ? 'bg-emerald-500/10 text-emerald-400' : 'bg-rose-500/10 text-rose-400'
+              }`}>
+                {formatSignedPct(n50?.dayChangePct)}
               </span>
             </div>
             <div className="mt-3 pt-3 border-t border-[#1E1E24] flex justify-between text-xs text-zinc-400">
-              <span>1M Return: <strong className="text-emerald-400">+{n50?.return1mPct}%</strong></span>
+              <span>1M Return: <strong className={(n50?.return1mPct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{formatSignedPct(n50?.return1mPct)}</strong></span>
               <span>200 EMA: <strong className="text-zinc-300 font-mono">₹{n50?.ema200.toLocaleString('en-IN')}</strong></span>
             </div>
           </div>
 
-          {/* Nifty Next 50 Card */}
+          {/* Nifty Bank Card */}
           <div className="bg-[#111113] border border-[#1E1E24] rounded-lg p-4">
             <div className="flex justify-between items-start">
               <div>
-                <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">Nifty Next 50 (Mid-Cap)</span>
-                <div className="text-2xl font-bold text-white mt-1">₹{nn50?.currentPrice.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
+                <div className="flex items-center space-x-1.5">
+                  <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
+                    {secondaryBaseline?.ticker === 'NIFTY BANK' ? 'Nifty Bank (Sector)' : secondaryBaseline?.name || 'Nifty Bank'}
+                  </span>
+                  {secondaryBaseline?.isLive && (
+                    <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">LIVE</span>
+                  )}
+                </div>
+                <div className="text-2xl font-bold text-white mt-1">₹{secondaryBaseline?.currentPrice.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</div>
               </div>
-              <span className="text-xs font-bold px-2 py-1 bg-emerald-500/10 text-emerald-400 rounded">
-                +{nn50?.dayChangePct}%
+              <span className={`text-xs font-bold px-2 py-1 rounded ${
+                (secondaryBaseline?.dayChangePct ?? 0) >= 0 ? 'bg-emerald-500/10 text-emerald-400' : 'bg-rose-500/10 text-rose-400'
+              }`}>
+                {formatSignedPct(secondaryBaseline?.dayChangePct)}
               </span>
             </div>
             <div className="mt-3 pt-3 border-t border-[#1E1E24] flex justify-between text-xs text-zinc-400">
-              <span>1M Return: <strong className="text-emerald-400">+{nn50?.return1mPct}%</strong></span>
-              <span>200 EMA: <strong className="text-zinc-300 font-mono">₹{nn50?.ema200.toLocaleString('en-IN')}</strong></span>
+              <span>1M Return: <strong className={(secondaryBaseline?.return1mPct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{formatSignedPct(secondaryBaseline?.return1mPct)}</strong></span>
+              <span>200 EMA: <strong className="text-zinc-300 font-mono">₹{secondaryBaseline?.ema200.toLocaleString('en-IN')}</strong></span>
             </div>
           </div>
 
@@ -293,7 +325,7 @@ export const MarketAnalyticsTab: React.FC<MarketAnalyticsTabProps> = ({
             className="px-3.5 py-2 bg-[#16161A] hover:bg-[#1E1E24] text-zinc-200 border border-[#23232A] rounded-md text-xs font-semibold transition flex items-center space-x-1.5 cursor-pointer"
           >
             <Save className="w-4 h-4 text-emerald-400" />
-            <span>Save Approved to SQLite</span>
+            <span>Save Approved to Store</span>
           </button>
           <button
             id="btn-export-predictions-csv"

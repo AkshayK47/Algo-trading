@@ -22,19 +22,27 @@ export function getUpstoxToken(): string {
   return customUpstoxToken;
 }
 
+const YAHOO_SYMBOL_ALIASES: Record<string, string> = {
+  'MM': 'M&M.NS',
+  'M&M': 'M&M.NS',
+  'REC': 'RECLTD.NS',
+  'ZOMATO': 'ETERNAL.NS',
+  'ETERNAL': 'ETERNAL.NS',
+  'NIFTY 50': '^NSEI',
+  'NIFTY': '^NSEI',
+  '^NSEI': '^NSEI',
+  'NIFTY BANK': '^NSEBANK',
+  'BANKNIFTY': '^NSEBANK',
+  '^NSEBANK': '^NSEBANK',
+  'NIFTY MIDCAP 150': 'NIFTY_MIDCAP_150.NS',
+  'NIFTY MIDCAP': 'NIFTY_MIDCAP_150.NS',
+};
+
 export function getYahooSymbolForTicker(ticker: string): string {
   const upper = ticker.toUpperCase().trim();
-  if (upper === 'NIFTY 50' || upper === 'NIFTY' || upper === '^NSEI') {
-    return '^NSEI';
-  }
-  if (upper === 'NIFTY BANK' || upper === 'BANKNIFTY' || upper === '^NSEBANK') {
-    return '^NSEBANK';
-  }
-  if (upper === 'NIFTY MIDCAP 150' || upper === 'NIFTY MIDCAP') {
-    return 'NIFTY_MIDCAP_150.NS';
-  }
-  // Strip existing .NS if provided
   const base = upper.replace(/\.NS$/, '');
+  if (YAHOO_SYMBOL_ALIASES[upper]) return YAHOO_SYMBOL_ALIASES[upper];
+  if (YAHOO_SYMBOL_ALIASES[base]) return YAHOO_SYMBOL_ALIASES[base];
   return `${base}.NS`;
 }
 

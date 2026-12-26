@@ -103,7 +103,7 @@ export const PortfolioTrackerTab: React.FC<PortfolioTrackerTabProps> = ({
         <div className="bg-[#111113] border border-[#1E1E24] rounded-lg p-3.5">
           <span className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider block">Tracked Picks</span>
           <div className="text-2xl font-bold text-white mt-1">{summary.totalPicks}</div>
-          <span className="text-[10px] text-zinc-500 mt-1 block">Persisted in SQLite</span>
+          <span className="text-[10px] text-zinc-500 mt-1 block">Persisted in server store</span>
         </div>
 
         {/* Card 2: Average Return */}
@@ -180,7 +180,7 @@ export const PortfolioTrackerTab: React.FC<PortfolioTrackerTabProps> = ({
         {records.length === 0 ? (
           <div className="p-10 text-center text-zinc-400">
             <Clock className="w-8 h-8 text-zinc-500 mx-auto mb-2" />
-            <p className="text-sm">No recommendations logged in the SQLite store yet.</p>
+            <p className="text-sm">No recommendations logged in the portfolio store yet.</p>
             <p className="text-xs text-zinc-500 mt-1">Click "Seed 5 Picks" in the sidebar or run the Quantitative Scan in Tab 1!</p>
           </div>
         ) : (
@@ -341,7 +341,7 @@ export const PortfolioTrackerTab: React.FC<PortfolioTrackerTabProps> = ({
                         <button
                           onClick={() => onDeleteRecord(r.id)}
                           className="p-1.5 text-zinc-500 hover:text-rose-400 hover:bg-[#18181F] rounded transition cursor-pointer"
-                          title="Delete record from SQLite"
+                          title="Delete record from store"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>

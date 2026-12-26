@@ -34,17 +34,23 @@ import {
 import { getMarketSessionInfo } from './utils/marketSession';
 import { 
   fetchSuggestions, 
+  createSuggestion,
+  deleteSuggestion,
+  clearSuggestions,
   runStockScan, 
   getPortfolioPerformance,
+  fetchMarketBaselines,
+  seedDatabase,
   checkHealth 
 } from './services/api';
+import { saveUpstoxTokenToApi } from './services/marketApi';
 
 export default function App() {
   // Navigation State
   const [activeTab, setActiveTab] = useState<'predictions' | 'portfolio' | 'historical' | 'codebase'>('predictions');
 
   // Sidebar & Configuration State
-  const [dbPath, setDbPath] = useState<string>('nse_alpha_quant.db');
+  const [dbPath, setDbPath] = useState<string>('data/suggestions.json');
   const [upstoxApiKey, setUpstoxApiKey] = useState<string>('');
   const [upstoxAccessToken, setUpstoxAccessToken] = useState<string>('');
   const [sandboxMode, setSandboxMode] = useState<boolean>(true);
@@ -53,13 +59,13 @@ export default function App() {
   const [minConviction, setMinConviction] = useState<number>(65);
 
   // Market & Predictions Data State
-  const [baselines] = useState(INITIAL_BASELINES);
+  const [baselines, setBaselines] = useState(INITIAL_BASELINES);
   const [signals, setSignals] = useState<QuantitativeSignal[]>(INITIAL_SIGNALS);
   const [rejectedSignals, setRejectedSignals] = useState(INITIAL_REJECTED_SIGNALS);
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [scanStep, setScanStep] = useState<string>('');
 
-  // SQLite Database State (from backend)
+  // Persistent Store State (from backend)
   const [records, setRecords] = useState<SuggestionRecord[]>([]);
   const [useBackend, setUseBackend] = useState<boolean>(true);
 
@@ -69,108 +75,160 @@ export default function App() {
 
   // Live Market API Integration State
   const [isLiveMarketModalOpen, setIsLiveMarketModalOpen] = useState<boolean>(false);
-  const [useLiveMarket, setUseLiveMarket] = useState<boolean>(true);
+  const [useLiveMarket] = useState<boolean>(true);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  // Load data from backend on mount
-  useEffect(() => {
-    const loadData = async () => {
-      try {
-        // Check if backend is available
-        await checkHealth();
-        
-        // Load suggestions from backend
-        const suggestions = await fetchSuggestions();
-        setRecords(suggestions);
-        setUseBackend(true);
-        showToast('Connected to Python backend!');
-      } catch (error) {
-        console.warn('Backend not available, using mock data:', error);
-        setRecords(INITIAL_DATABASE_RECORDS);
-        setUseBackend(false);
-        showToast('Using offline mode (mock data)');
-      }
-    };
-    
-    loadData();
-  }, []);
+  const applyOfflineMetrics = (items: SuggestionRecord[]): SuggestionRecord[] =>
+    items.map((rec) => {
+      const currentPrice = Math.round((rec.current_price ?? rec.captured_close_price) * 100) / 100;
+      const currentReturnPct = rec.captured_close_price > 0
+        ? Math.round(((currentPrice - rec.captured_close_price) / rec.captured_close_price) * 10000) / 100
+        : 0;
+      const pnlRupees = Math.round((currentPrice - rec.captured_close_price) * 100) / 100;
+      const targetPrice = rec.entry_price * (1.0 + rec.expected_return_pct / 100);
+      const stopLoss = rec.stop_loss ?? Math.round(rec.entry_price * 0.945 * 100) / 100;
+      const riskPct = rec.risk_pct ?? Math.round(((rec.entry_price - stopLoss) / rec.entry_price) * 1000) / 10;
+      const riskRewardRatio = rec.risk_reward_ratio ?? Math.round((rec.expected_return_pct / (Math.abs(riskPct) || 1)) * 10) / 10;
+      const distanceToStopPct = currentPrice > 0
+        ? Math.round(((currentPrice - stopLoss) / currentPrice) * 1000) / 10
+        : 0;
 
-  // Dynamic Background Routine: calculate_portfolio_performance()
-  const calculatePortfolioPerformance = async () => {
+      let stopStatus: 'SAFE' | 'WARNING' | 'BREACHED' = 'SAFE';
+      let status = 'At Entry';
+
+      if (currentPrice <= stopLoss) {
+        status = 'Stop Loss Hit';
+        stopStatus = 'BREACHED';
+      } else if (distanceToStopPct <= 3.0) {
+        status = 'Near Stop';
+        stopStatus = 'WARNING';
+      } else if (currentPrice >= targetPrice) {
+        status = 'Target Achieved';
+      } else if (currentReturnPct > 0) {
+        status = 'In Profit';
+      } else if (currentReturnPct < 0) {
+        status = 'Drawdown';
+      }
+
+      return {
+        ...rec,
+        current_price: currentPrice,
+        current_return_pct: currentReturnPct,
+        pnl_rupees: pnlRupees,
+        status,
+        stop_loss: stopLoss,
+        risk_pct: riskPct,
+        risk_reward_ratio: riskRewardRatio,
+        distance_to_stop_pct: distanceToStopPct,
+        stop_status: stopStatus,
+      };
+    });
+
+  // Dynamic Background Routine: fetch live portfolio performance from backend
+  const calculatePortfolioPerformance = async (backendAvailable: boolean = useBackend) => {
     setIsSyncingPortfolio(true);
 
-    if (useBackend) {
+    if (backendAvailable) {
       try {
         const performance = await getPortfolioPerformance();
         setRecords(performance.suggestions);
         setIsSyncingPortfolio(false);
-        showToast('Portfolio updated from backend!');
+        const liveCount = performance.summary.live_quotes_count ?? 0;
+        showToast(
+          liveCount > 0
+            ? `Portfolio synced with ${liveCount}/${performance.suggestions.length} live NSE quotes!`
+            : 'Portfolio synced from server store (using captured close prices).'
+        );
         return;
       } catch (error) {
         console.error('Failed to fetch portfolio from backend:', error);
-        // Fall through to local calculation
       }
     }
 
-    // Local calculation fallback
-    setTimeout(() => {
-      setRecords((prev) =>
-        prev.map((rec) => {
-          const driftMultiplier = 1.0 + (Math.random() * 0.05 - 0.015);
-          const currentPrice = Math.round(rec.captured_close_price * driftMultiplier * 100) / 100;
-          const currentReturnPct = Math.round(
-            ((currentPrice - rec.captured_close_price) / rec.captured_close_price) * 10000
-          ) / 100;
-          const pnlRupees = Math.round((currentPrice - rec.captured_close_price) * 100) / 100;
-          const targetPrice = rec.entry_price * (1.0 + rec.expected_return_pct / 100);
-          const stopLoss = rec.stop_loss ?? Math.round(rec.entry_price * 0.945 * 100) / 100;
-          const riskPct = rec.risk_pct ?? Math.round(((rec.entry_price - stopLoss) / rec.entry_price) * 1000) / 10;
-          const riskRewardRatio = rec.risk_reward_ratio ?? Math.round((rec.expected_return_pct / (riskPct || 1)) * 10) / 10;
-          const distanceToStopPct = Math.round(((currentPrice - stopLoss) / currentPrice) * 1000) / 10;
-
-          let stopStatus: 'SAFE' | 'WARNING' | 'BREACHED' = 'SAFE';
-          let status = 'In Profit';
-
-          if (currentPrice <= stopLoss) {
-            status = 'Stop Loss Hit';
-            stopStatus = 'BREACHED';
-          } else if (distanceToStopPct <= 3.0) {
-            status = 'Near Stop';
-            stopStatus = 'WARNING';
-          } else if (currentPrice >= targetPrice) {
-            status = 'Target Achieved';
-            stopStatus = 'SAFE';
-          } else if (currentReturnPct < 0) {
-            status = 'Drawdown';
-            stopStatus = 'SAFE';
-          }
-
-          return {
-            ...rec,
-            current_price: currentPrice,
-            current_return_pct: currentReturnPct,
-            pnl_rupees: pnlRupees,
-            status,
-            stop_loss: stopLoss,
-            risk_pct: riskPct,
-            risk_reward_ratio: riskRewardRatio,
-            distance_to_stop_pct: distanceToStopPct,
-            stop_status: stopStatus,
-          };
-        })
-      );
-      setIsSyncingPortfolio(false);
-      showToast('Live Upstox LTP feeds refreshed & returns recomputed!');
-    }, 600);
+    // Deterministic offline fallback (no random price drift)
+    setRecords((prev) => applyOfflineMetrics(prev));
+    setIsSyncingPortfolio(false);
+    showToast('Offline mode: displaying last captured close prices.');
   };
 
-  // Run calculate_portfolio_performance on mount
+  // Single sequential initialization on mount to avoid race conditions
   useEffect(() => {
-    calculatePortfolioPerformance();
+    let cancelled = false;
+
+    const loadInitialState = async () => {
+      try {
+        const health = await checkHealth();
+        if (cancelled) return;
+
+        if (health.storage_file) {
+          setDbPath(health.storage_file);
+        }
+        setUseBackend(true);
+
+        const [suggestions, liveBaselines, performance] = await Promise.all([
+          fetchSuggestions(),
+          fetchMarketBaselines().catch(() => null),
+          getPortfolioPerformance().catch(() => null),
+        ]);
+        if (cancelled) return;
+
+        if (performance && Array.isArray(performance.suggestions)) {
+          setRecords(performance.suggestions);
+        } else {
+          setRecords(applyOfflineMetrics(suggestions));
+        }
+
+        if (liveBaselines?.NIFTY_50 && liveBaselines?.NIFTY_BANK) {
+          setBaselines({
+            NIFTY_50: {
+              name: liveBaselines.NIFTY_50.name,
+              ticker: 'NIFTY 50',
+              currentPrice: liveBaselines.NIFTY_50.current_price,
+              dayChangePct: liveBaselines.NIFTY_50.day_change_pct,
+              return1mPct: liveBaselines.NIFTY_50.return_1m_pct,
+              return3mPct: liveBaselines.NIFTY_50.return_3m_pct ?? 0,
+              ema50: liveBaselines.NIFTY_50.ema_50 ?? liveBaselines.NIFTY_50.ema_200,
+              ema200: liveBaselines.NIFTY_50.ema_200,
+              regime: liveBaselines.NIFTY_50.regime ?? (liveBaselines.NIFTY_50.is_bullish ? 'Bullish Expansion' : 'Cautious Regime'),
+              isBullish: liveBaselines.NIFTY_50.is_bullish,
+              isLive: liveBaselines.NIFTY_50.is_live,
+              source: liveBaselines.NIFTY_50.source,
+            },
+            NIFTY_BANK: {
+              name: liveBaselines.NIFTY_BANK.name,
+              ticker: 'NIFTY BANK',
+              currentPrice: liveBaselines.NIFTY_BANK.current_price,
+              dayChangePct: liveBaselines.NIFTY_BANK.day_change_pct,
+              return1mPct: liveBaselines.NIFTY_BANK.return_1m_pct,
+              return3mPct: liveBaselines.NIFTY_BANK.return_3m_pct ?? 0,
+              ema50: liveBaselines.NIFTY_BANK.ema_50 ?? liveBaselines.NIFTY_BANK.ema_200,
+              ema200: liveBaselines.NIFTY_BANK.ema_200,
+              regime: liveBaselines.NIFTY_BANK.regime ?? (liveBaselines.NIFTY_BANK.is_bullish ? 'Bullish Trend' : 'Cautious Regime'),
+              isBullish: liveBaselines.NIFTY_BANK.is_bullish,
+              isLive: liveBaselines.NIFTY_BANK.is_live,
+              source: liveBaselines.NIFTY_BANK.source,
+            },
+          });
+        }
+
+        showToast('Connected to Node/Express backend!');
+      } catch (error) {
+        if (cancelled) return;
+        console.warn('Backend not available, using offline mode:', error);
+        setRecords(applyOfflineMetrics(INITIAL_DATABASE_RECORDS));
+        setUseBackend(false);
+        showToast('Using offline mode (mock data)');
+      }
+    };
+
+    loadInitialState();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Compute Portfolio Summary KPIs
@@ -231,9 +289,9 @@ export default function App() {
     setIsScanning(true);
     
     if (useBackend) {
-      // Use Python backend for scanning
+      // Use backend server for scanning
       try {
-        setScanStep('Connecting to Python backend...');
+        setScanStep('Connecting to Node/Express backend...');
         
         const result = await runStockScan({
           universe: universeChoice,
@@ -278,10 +336,10 @@ export default function App() {
         
         const rejected = result.rejected.map((item: any) => ({
           ticker: item.ticker,
-          category: 'Large-Cap',
+          category: item.category || 'Unknown',
           convictionScore: item.conviction_score || 0,
-          backtestWinRate: 0,
-          backtestMdd: 0,
+          backtestWinRate: item.backtest_win_rate ?? 0,
+          backtestMdd: item.backtest_mdd ?? 0,
           rejectionReason: item.reason
         }));
         
@@ -390,49 +448,75 @@ export default function App() {
     showToast(`Added ${newSignal.ticker} (${newSignal.companyName}) to active candidates!`);
   };
 
-  // Save approved suggestions to SQLite database
-  const handleSaveToDatabase = (approvedList: QuantitativeSignal[]) => {
+  // Save approved suggestions to persistent server store
+  const handleSaveToDatabase = async (approvedList: QuantitativeSignal[]) => {
     const today = new Date().toISOString().split('T')[0];
-    const newRecords: SuggestionRecord[] = [];
+    const toCreate = approvedList.filter(
+      (sig) => !records.some((r) => r.ticker === sig.ticker && r.run_date === today)
+    );
 
-    approvedList.forEach((sig) => {
-      // Check if already in DB for today
-      const exists = records.some((r) => r.ticker === sig.ticker && r.run_date === today);
-      if (!exists) {
-        const stopLoss = sig.stopLoss ?? Math.round(sig.comfortableEntryPrice * 0.945 * 100) / 100;
-        const riskPct = sig.riskPct ?? Math.round(((sig.comfortableEntryPrice - stopLoss) / sig.comfortableEntryPrice) * 1000) / 10;
-        const rr = sig.riskRewardRatio ?? Math.round((sig.expectedReturnPct / (riskPct || 1)) * 10) / 10;
-        const dist = Math.round(((sig.closePrice - stopLoss) / sig.closePrice) * 1000) / 10;
+    if (toCreate.length === 0) {
+      showToast('All approved candidates are already recorded in the store.');
+      return;
+    }
 
-        newRecords.push({
-          id: Date.now() + Math.floor(Math.random() * 1000),
-          run_date: today,
-          ticker: sig.ticker,
-          market_cap_category: sig.marketCapCategory,
-          entry_price: sig.comfortableEntryPrice,
-          expected_return_pct: sig.expectedReturnPct,
-          backtest_win_rate: sig.backtestWinRate,
-          technical_justification: sig.technicalJustification,
-          captured_close_price: sig.closePrice,
-          current_price: sig.closePrice,
-          current_return_pct: 0,
-          pnl_rupees: 0,
-          status: 'In Profit',
-          stop_loss: stopLoss,
-          risk_pct: riskPct,
-          risk_reward_ratio: rr,
-          distance_to_stop_pct: dist,
-          stop_status: 'SAFE',
-        });
+    if (useBackend) {
+      try {
+        const created: SuggestionRecord[] = [];
+        for (const sig of toCreate) {
+          const stopLoss = sig.stopLoss ?? Math.round(sig.comfortableEntryPrice * 0.945 * 100) / 100;
+          const saved = await createSuggestion({
+            run_date: today,
+            ticker: sig.ticker,
+            market_cap_category: sig.marketCapCategory,
+            entry_price: sig.comfortableEntryPrice,
+            expected_return_pct: sig.expectedReturnPct,
+            backtest_win_rate: sig.backtestWinRate,
+            technical_justification: sig.technicalJustification,
+            captured_close_price: sig.closePrice,
+            stop_loss: stopLoss,
+          });
+          created.push(saved);
+        }
+        await calculatePortfolioPerformance(true);
+        showToast(`Saved ${created.length} recommendations to server store!`);
+        return;
+      } catch (error) {
+        console.error('Failed to persist suggestions to backend:', error);
+        showToast('Backend save failed — saving locally for this session.');
       }
+    }
+
+    const localRecords: SuggestionRecord[] = toCreate.map((sig) => {
+      const stopLoss = sig.stopLoss ?? Math.round(sig.comfortableEntryPrice * 0.945 * 100) / 100;
+      const riskPct = sig.riskPct ?? Math.round(((sig.comfortableEntryPrice - stopLoss) / sig.comfortableEntryPrice) * 1000) / 10;
+      const rr = sig.riskRewardRatio ?? Math.round((sig.expectedReturnPct / (Math.abs(riskPct) || 1)) * 10) / 10;
+      const dist = Math.round(((sig.closePrice - stopLoss) / sig.closePrice) * 1000) / 10;
+
+      return {
+        id: Date.now() + Math.floor(Math.random() * 1000),
+        run_date: today,
+        ticker: sig.ticker,
+        market_cap_category: sig.marketCapCategory,
+        entry_price: sig.comfortableEntryPrice,
+        expected_return_pct: sig.expectedReturnPct,
+        backtest_win_rate: sig.backtestWinRate,
+        technical_justification: sig.technicalJustification,
+        captured_close_price: sig.closePrice,
+        current_price: sig.closePrice,
+        current_return_pct: 0,
+        pnl_rupees: 0,
+        status: 'At Entry',
+        stop_loss: stopLoss,
+        risk_pct: riskPct,
+        risk_reward_ratio: rr,
+        distance_to_stop_pct: dist,
+        stop_status: 'SAFE',
+      };
     });
 
-    if (newRecords.length > 0) {
-      setRecords((prev) => [...newRecords, ...prev]);
-      showToast(`Saved ${newRecords.length} recommendations to SQLite database!`);
-    } else {
-      showToast('All approved candidates are already recorded in the database.');
-    }
+    setRecords((prev) => [...localRecords, ...prev]);
+    showToast(`Saved ${localRecords.length} recommendations locally (offline mode).`);
   };
 
   // Export predictions to CSV
@@ -480,23 +564,69 @@ export default function App() {
     showToast('Exported predictions to CSV!');
   };
 
-  // Delete record from SQLite
-  const handleDeleteRecord = (id: number) => {
+  // Delete record from persistent store
+  const handleDeleteRecord = async (id: number) => {
+    if (useBackend) {
+      try {
+        await deleteSuggestion(id);
+        setRecords((prev) => prev.filter((r) => r.id !== id));
+        showToast('Record removed from server store.');
+        return;
+      } catch (error) {
+        console.error('Failed to delete record from backend:', error);
+        showToast('Failed to delete record from server store.');
+        return;
+      }
+    }
     setRecords((prev) => prev.filter((r) => r.id !== id));
-    showToast('Record removed from database.');
+    showToast('Record removed locally (offline mode).');
   };
 
-  // Seed sample database picks
-  const handleSeedDatabase = () => {
-    setRecords(INITIAL_DATABASE_RECORDS);
-    calculatePortfolioPerformance();
-    showToast('Seeded 5 historical stock picks into SQLite database!');
+  // Seed sample records
+  const handleSeedDatabase = async () => {
+    if (useBackend) {
+      try {
+        await seedDatabase();
+        await calculatePortfolioPerformance(true);
+        showToast('Seeded 5 historical stock picks into server store!');
+        return;
+      } catch (error) {
+        console.error('Failed to seed backend store:', error);
+        showToast('Failed to seed server store.');
+        return;
+      }
+    }
+    setRecords(applyOfflineMetrics(INITIAL_DATABASE_RECORDS));
+    showToast('Seeded 5 historical stock picks locally (offline mode).');
   };
 
-  // Reset database records
-  const handleResetDatabase = () => {
+  // Reset store records
+  const handleResetDatabase = async () => {
+    if (useBackend) {
+      try {
+        await clearSuggestions();
+        setRecords([]);
+        showToast('Server store records cleared.');
+        return;
+      } catch (error) {
+        console.error('Failed to clear backend store:', error);
+        showToast('Failed to clear server store.');
+        return;
+      }
+    }
     setRecords([]);
-    showToast('SQLite database records cleared.');
+    showToast('Local store records cleared.');
+  };
+
+  // Sync sidebar Upstox access token to backend server
+  const handleSyncUpstoxToken = async () => {
+    const token = upstoxAccessToken.trim();
+    const ok = await saveUpstoxTokenToApi(token);
+    if (ok) {
+      showToast(token ? 'Upstox token synced to server!' : 'Upstox token cleared on server.');
+    } else {
+      showToast('Failed to sync Upstox token to server.');
+    }
   };
 
   return (
@@ -519,6 +649,7 @@ export default function App() {
         setMinConviction={setMinConviction}
         onSeedDatabase={handleSeedDatabase}
         onResetDatabase={handleResetDatabase}
+        onSyncUpstoxToken={handleSyncUpstoxToken}
       />
 
       {/* Main Trading Terminal Stage */}
@@ -601,7 +732,7 @@ export default function App() {
               </span>
             </span>
             <span className="h-3 w-px bg-[#1E1E24]"></span>
-            <span className="text-zinc-400">Database: <code className="text-[#4A90E2] font-mono">{dbPath}</code></span>
+            <span className="text-zinc-400">Store: <code className="text-[#4A90E2] font-mono">{dbPath}</code></span>
             <span className="h-3 w-px bg-[#1E1E24]"></span>
             <span className="text-zinc-400">
               Sectors: <strong className="text-zinc-200">
@@ -639,7 +770,7 @@ export default function App() {
               records={records}
               summary={portfolioSummary}
               isSyncing={isSyncingPortfolio}
-              onRefreshPerformance={calculatePortfolioPerformance}
+              onRefreshPerformance={() => calculatePortfolioPerformance()}
               onDeleteRecord={handleDeleteRecord}
             />
           )}

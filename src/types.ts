@@ -24,6 +24,8 @@ export interface MarketBaseline {
   ema200: number;
   regime: string;
   isBullish: boolean;
+  isLive?: boolean;
+  source?: string;
 }
 
 export interface QuantitativeSignal {

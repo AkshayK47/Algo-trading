@@ -29,6 +29,7 @@ interface SidebarProps {
   setMinConviction: (val: number) => void;
   onSeedDatabase: () => void;
   onResetDatabase: () => void;
+  onSyncUpstoxToken?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -48,6 +49,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   setMinConviction,
   onSeedDatabase,
   onResetDatabase,
+  onSyncUpstoxToken,
 }) => {
   const isLive = Boolean(upstoxAccessToken && upstoxAccessToken.length > 20 && !sandboxMode);
 
@@ -68,22 +70,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       <div className="space-y-6 pt-5 flex-1">
-        {/* Section 1: SQLite Settings */}
+        {/* Section 1: Persistent Store Settings */}
         <div>
           <div className="flex items-center space-x-2 text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-3">
             <Database className="w-4 h-4 text-[#4A90E2]" />
-            <span>Local SQLite Database</span>
+            <span>Portfolio Data Store</span>
           </div>
 
           <div className="space-y-2">
-            <label className="text-xs text-zinc-400">Database File Path</label>
+            <label className="text-xs text-zinc-400">Active Server Store File</label>
             <input
               id="sqlite-db-path-input"
               type="text"
               value={dbPath}
               onChange={(e) => setDbPath(e.target.value)}
-              className="w-full bg-[#16161A] border border-[#23232A] rounded-md px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-[#4A90E2] font-mono"
-              placeholder="nse_alpha_quant.db"
+              readOnly
+              className="w-full bg-[#16161A] border border-[#23232A] rounded-md px-3 py-1.5 text-xs text-zinc-300 focus:outline-none focus:border-[#4A90E2] font-mono cursor-default"
+              placeholder="data/suggestions.json"
             />
           </div>
 
@@ -91,7 +94,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               id="btn-seed-sample-db"
               onClick={onSeedDatabase}
-              className="px-2.5 py-1.5 bg-[#18181D] hover:bg-[#202026] text-[#4A90E2] border border-[#23232A] hover:border-[#4A90E2]/40 rounded text-xs font-medium transition flex items-center justify-center space-x-1"
+              className="px-2.5 py-1.5 bg-[#18181D] hover:bg-[#202026] text-[#4A90E2] border border-[#23232A] hover:border-[#4A90E2]/40 rounded text-xs font-medium transition flex items-center justify-center space-x-1 cursor-pointer"
             >
               <RefreshCw className="w-3 h-3" />
               <span>Seed 5 Picks</span>
@@ -99,7 +102,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               id="btn-reset-db"
               onClick={onResetDatabase}
-              className="px-2.5 py-1.5 bg-[#18181D] hover:bg-[#202026] text-zinc-400 hover:text-rose-400 border border-[#23232A] hover:border-rose-500/40 rounded text-xs font-medium transition"
+              className="px-2.5 py-1.5 bg-[#18181D] hover:bg-[#202026] text-zinc-400 hover:text-rose-400 border border-[#23232A] hover:border-rose-500/40 rounded text-xs font-medium transition cursor-pointer"
             >
               Reset Records
             </button>
@@ -121,7 +124,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             ) : (
               <span className="flex items-center space-x-1 text-[11px] font-semibold text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
                 <AlertTriangle className="w-3 h-3" />
-                <span>Sandbox</span>
+                <span>NSE Feed</span>
               </span>
             )}
           </div>
@@ -149,6 +152,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className="w-full bg-[#16161A] border border-[#23232A] rounded-md px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-[#4A90E2] font-mono"
               />
             </div>
+
+            {onSyncUpstoxToken && (
+              <button
+                id="btn-sync-upstox-token"
+                onClick={onSyncUpstoxToken}
+                className="w-full px-3 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded-md text-xs font-medium transition cursor-pointer"
+              >
+                {upstoxAccessToken.trim() ? 'Sync Token to Server' : 'Clear Server Token'}
+              </button>
+            )}
 
             <label className="flex items-center justify-between cursor-pointer pt-1">
               <span className="text-xs text-zinc-300">Fallback Sandbox Simulation</span>
@@ -223,11 +236,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      {/* Windows Local Runtime Tag */}
+      {/* Runtime Tag */}
       <div className="pt-4 border-t border-[#1E1E24] flex items-center justify-between text-[11px] text-zinc-400">
         <div className="flex items-center space-x-1.5">
           <Monitor className="w-3.5 h-3.5 text-zinc-400" />
-          <span>Windows Local Port: 8501</span>
+          <span>Express + Vite Server</span>
         </div>
         <span className="font-mono text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded text-[10px] border border-emerald-500/20">Active</span>
       </div>
